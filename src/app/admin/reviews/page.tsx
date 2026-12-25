@@ -153,7 +153,9 @@ export default function AdminReviewsPage() {
                     </div>
                   </Td>
                   <Td>
-                    {r.product ? (
+                    {r.source === 'store' ? (
+                      <span className="text-xs" style={{ color: 'var(--admin-text-muted)' }}>Boutique physique</span>
+                    ) : r.product ? (
                       <Link
                         href={`/admin/products/${r.product.id}`}
                         className="text-xs hover:underline"
@@ -168,7 +170,9 @@ export default function AdminReviewsPage() {
                   <Td>
                     <div>
                       <div className="text-xs" style={{ color: 'var(--admin-text)' }}>{r.customer_name || '—'}</div>
-                      <div className="text-[11px]" style={{ color: 'var(--admin-text-muted)' }}>{r.customer_email}</div>
+                      {r.customer_email && (
+                        <div className="text-[11px]" style={{ color: 'var(--admin-text-muted)' }}>{r.customer_email}</div>
+                      )}
                     </div>
                   </Td>
                   <Td>

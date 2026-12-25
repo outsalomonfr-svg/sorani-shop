@@ -1,7 +1,105 @@
 'use server';
 
+import { createHash } from 'node:crypto';
+import { headers } from 'next/headers';
+import { createAdminClient, serviceRoleKeyStatus } from '@/lib/supabase/admin';
 import { createClient } from '@/lib/supabase/server';
 import { notifyAdminNewReview, sendReviewInvite } from '@/lib/email';
+
+const storeReviewSubmissions = new Map<string, number>();
+const STORE_REVIEW_COOLDOWN_MS = 30_000;
+
+function isRateLimited(ip: string, now: number): boolean {
+  const key = createHash('sha256').update(ip).digest('hex');
+  for (const [storedKey, submittedAt] of storeReviewSubmissions) {
+    if (now - submittedAt >= STORE_REVIEW_COOLDOWN_MS) storeReviewSubmissions.delete(storedKey);
+  }
+  const lastSubmission = storeReviewSubmissions.get(key);
+  if (lastSubmission && now - lastSubmission < STORE_REVIEW_COOLDOWN_MS) return true;
+  if (storeReviewSubmissions.size >= 2_000) {
+    const oldestKey = storeReviewSubmissions.keys().next().value;
+    if (oldestKey) storeReviewSubmissions.delete(oldestKey);
+  }
+  storeReviewSubmissions.set(key, now);
+  return false;
+}
+
+export async function submitStoreReview({
+  customerName,
+  rating,
+  comment,
+  productId,
+  website,
+  startedAt,
+}: {
+  customerName: string;
+  rating: number;
+  comment: string;
+  productId?: string;
+  website: string;
+  startedAt: number;
+}): Promise<{ ok: boolean; error?: string }> {
+  const name = typeof customerName === 'string' ? customerName.trim() : '';
+  const message = typeof comment === 'string' ? comment.trim() : '';
+  const now = Date.now();
+
+  if (
+    typeof website !== 'string' ||
+    website ||
+    !Number.isFinite(startedAt) ||
+    now - startedAt < 3_000 ||
+    now - startedAt > 2 * 60 * 60 * 1_000
+  ) {
+    return { ok: false, error: 'Impossible d’envoyer cet avis. Réessaie.' };
+  }
+  if (productId && (typeof productId !== 'string' || !/^[0-9a-f-]{36}$/i.test(productId))) {
+    return { ok: false, error: 'Bijou invalide.' };
+  }
+  if (!name || name.length > 80) return { ok: false, error: 'Indique un prénom de 80 caractères maximum.' };
+  if (!Number.isInteger(rating) || rating < 1 || rating > 5) return { ok: false, error: 'Choisis une note de 1 à 5 étoiles.' };
+  if (!message || message.length > 2_000) return { ok: false, error: 'Écris un commentaire de 2 000 caractères maximum.' };
+
+  const requestHeaders = await headers();
+  const clientIp =
+    requestHeaders.get('x-real-ip')?.trim() ||
+    requestHeaders.get('x-forwarded-for')?.split(',')[0]?.trim();
+  if (clientIp && isRateLimited(clientIp, now)) {
+    return { ok: false, error: 'Un avis vient déjà d’être envoyé. Réessaie dans quelques instants.' };
+  }
+
+  if (serviceRoleKeyStatus() !== 'ok') {
+    console.error('Store review submission failed: service role key is missing or invalid.');
+    return { ok: false, error: 'L’envoi est momentanément indisponible. Réessaie plus tard.' };
+  }
+
+  const supabase = createAdminClient();
+  if (productId) {
+    const { data: product } = await supabase
+      .from('products')
+      .select('id')
+      .eq('id', productId)
+      .eq('is_active', true)
+      .single();
+    if (!product) return { ok: false, error: 'Bijou introuvable.' };
+  }
+
+  const { error } = await supabase.from('product_reviews').insert({
+    product_id: productId || null,
+    customer_email: null,
+    customer_name: name,
+    rating,
+    title: 'Avis boutique',
+    comment: message,
+    source: 'store',
+    status: 'pending',
+  });
+
+  if (error) {
+    console.error('Store review submission failed:', error);
+    return { ok: false, error: 'L’envoi a échoué. Réessaie dans un instant.' };
+  }
+  return { ok: true };
+}
 
 export async function submitReview({
   productId,

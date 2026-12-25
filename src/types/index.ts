@@ -101,12 +101,13 @@ export interface Customer {
 
 export interface ProductReview {
   id: string;
-  product_id: string;
-  customer_email: string;
+  product_id: string | null;
+  customer_email: string | null;
   customer_name?: string | null;
   rating: number;
   title?: string | null;
   comment?: string | null;
+  source?: 'online' | 'store';
   verified_purchase: boolean;
   status: 'pending' | 'approved' | 'rejected';
   created_at: string;
